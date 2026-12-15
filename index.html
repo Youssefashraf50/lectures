@@ -251,34 +251,13 @@ function parseTitle(t, i) {
   const isWeek = /(?:الأسبوع|الاسبوع|اسبوع)/.test(original);
   const kind = isWeek ? "أسبوع" : "محاضرة";
 
-  // الرقم لو مكتوب بالأرقام
-  const numericMatch = normalized.match(
-    /(?:المحاضرة|محاضرة|الاسبوع|اسبوع)\s*(\d+)/
-  );
-
-  if (numericMatch) {
-    return { kind, n: numericMatch[1], name: original };
-  }
-
-  // الرقم لو مكتوب بالكلمات
-  const ordinals = [
-    // المركب لازم ييجي قبل المفرد حتى لا تُقرأ "الثانية عشر" كأنها 2.
-    { pattern: /(?:المحاضرة|محاضرة)\s+الحادية\s+عشر/, n: "11" },
-    { pattern: /(?:المحاضرة|محاضرة)\s+الثانية\s+عشر/, n: "12" },
-    { pattern: /(?:المحاضرة|محاضرة)\s+الاولى/, n: "1" },
-    { pattern: /(?:المحاضرة|محاضرة)\s+الثانية/, n: "2" },
-    { pattern: /(?:المحاضرة|محاضرة)\s+الثالثة/, n: "3" },
-    { pattern: /(?:المحاضرة|محاضرة)\s+الرابعة/, n: "4" },
-    { pattern: /(?:المحاضرة|محاضرة)\s+الخامسة/, n: "5" }
-  ];
-
-  for (const item of ordinals) {
-    if (item.pattern.test(normalized)) {
-      return { kind: "محاضرة", n: item.n, name: original };
-    }
-  }
-
-  return { kind, n: i + 1, name: original };
+  const number = getLectureNumber(original);
+  return {
+    kind,
+    // لا نعرض رقمًا تخمينيًا لو العنوان لا يحتوي على رقم واضح.
+    n: number || "—",
+    name: original
+  };
 }
 
 function renderStats() {
@@ -301,7 +280,21 @@ function render() {
   let total = 0, html = "";
   SUBJECTS.forEach((sub, si) => {
     if (activeSubject !== -1 && activeSubject !== si) return;
-    const list = sub.lectures.filter(l => !q || l.title.toLowerCase().includes(q) || sub.name.toLowerCase().includes(q));
+    const list = sub.lectures
+      .filter(l => !q || l.title.toLowerCase().includes(q) || sub.name.toLowerCase().includes(q))
+      .map((lecture, originalIndex) => ({
+        lecture,
+        originalIndex,
+        number: getLectureNumber(lecture.title)
+      }))
+      .sort((a, b) => {
+        // المحاضرات المرقمة تصاعديًا، وغير المرقمة في النهاية مع الحفاظ على ترتيبها.
+        if (a.number && b.number) return Number(a.number) - Number(b.number);
+        if (a.number) return -1;
+        if (b.number) return 1;
+        return a.originalIndex - b.originalIndex;
+      })
+      .map(item => item.lecture);
     if (!list.length) return;
     total += list.length;
     html += `<section class="subject">
@@ -452,24 +445,39 @@ function normalizeLectureText(value) {
 function getLectureNumber(title) {
   const t = normalizeLectureText(title);
 
-  // افحص الأرقام المركبة أولًا؛ وإلا ستُقرأ "الثانية عشر" كرقم 2.
-  const compound = t.match(/(?:المحاضرة|محاضرة)\s+(الحادية|الحادي|الثانية|الثاني)\s+(عشر|عشرة)/);
-  if (compound) {
-    if (compound[1] === "الحادية" || compound[1] === "الحادي") return "11";
-    return "12";
+  // حوّل الأرقام العربية والهندية إلى أرقام عادية.
+  const normalizedDigits = t.replace(/[٠-٩۰-۹]/g, ch => {
+    const code = ch.charCodeAt(0);
+    return String(code >= 0x06F0 ? code - 0x06F0 : code - 0x0660);
+  });
+
+  // الأرقام المكتوبة رقميًا.
+  const numeric = normalizedDigits.match(/(?:المحاضرة|محاضرة|الاسبوع|اسبوع)\s*(?:رقم\s*)?(\d+)/);
+  if (numeric) return String(parseInt(numeric[1], 10));
+
+  // افحص الأرقام المركبة قبل المفردة.
+  const ordinals = [
+    [/الحادية\s+(?:عشر|عشرة)/, "11"],
+    [/الحادي\s+(?:عشر|عشرة)/, "11"],
+    [/الثانية\s+(?:عشر|عشرة)/, "12"],
+    [/الثاني\s+(?:عشر|عشرة)/, "12"],
+    [/العاشرة|العاشر/, "10"],
+    [/التاسعة|التاسع/, "9"],
+    [/الثامنة|الثامن/, "8"],
+    [/السابعة|السابع/, "7"],
+    [/السادسة|السادس/, "6"],
+    [/الخامسة|الخامس/, "5"],
+    [/الرابعة|الرابع/, "4"],
+    [/الثالثة|الثالث/, "3"],
+    [/الثانية|الثاني/, "2"],
+    [/الاولى|الاول/, "1"]
+  ];
+
+  if (!/(?:المحاضرة|محاضرة|الاسبوع|اسبوع)/.test(t)) return "";
+  for (const [pattern, number] of ordinals) {
+    if (pattern.test(t)) return number;
   }
-
-  const m = t.match(/(?:محاضرة|المحاضرة|الأسبوع|الاسبوع)\s*(\d+)|(?:محاضرة|المحاضرة)\s*(الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة)/);
-  if (!m) return "";
-
-  if (m[1]) return m[1];
-
-  const numbers = {
-    "الأولى": "1", "الاولى": "1",
-    "الثانية": "2", "الثالثة": "3",
-    "الرابعة": "4", "الخامسة": "5"
-  };
-  return numbers[m[2]] || "";
+  return "";
 }
 
 async function loadAuto() {
